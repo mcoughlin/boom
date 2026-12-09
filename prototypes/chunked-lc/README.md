@@ -32,6 +32,8 @@ object's light curve as compressed chunks in MongoDB.
 The measurements use 20,000 ZTF objects exported from production aux: 143,929 detections,
 2,064,059 non-detections and 167,407 forced-photometry points, 2.38M in all, as Parquet
 files with one row per aux array element. Production aux holds 254M ZTF objects in 2.04 TB.
+The Parquet files, 88 MB, stay outside the repository since they are production data; I can
+send them.
 
 For reads I built 500k-object ClickHouse tables from 25 copies of the sample with prefixed
 objectIds, with 10 parts per table: 4 merged parts split at the jd quartiles, so long-lived
@@ -120,7 +122,7 @@ Docker given 10 CPUs and 31 GiB, alternating `clickhouse_only_throughput` (7c31f
 merge of #2, #3 and #4: twice at 10/4/10 and once at 80/16/24. With full enrichment the models
 run on the CPU at about 58 alerts/s, so every run uses `--base-enrichment`. Stage times are the
 harness's; query times come from ClickHouse's query log, leaving out the backfill's 28 inserts
-per table.
+per table. `throughput/run_all.sh` runs the same sequence.
 
 | | baseline, 10/4/10 | #2+#3+#4, 10/4/10 | baseline, 80/16/24 | #2+#3+#4, 80/16/24 |
 |---|---|---|---|---|
@@ -138,9 +140,9 @@ take 169–180 ms at the median at 10/4/10. Every baseline read carries a `jd >=
 infinity for enrichment.
 
 At 10/4/10 the patched branch finishes the night 23% sooner: it ingests 1.4–2.0 times faster
-and classifies in 25% less time. The write wait explains only part of the ingest gain: at 90 ms per
-100-alert flush it costs each alert about 0.9 ms of the 14–17 ms an alert worker spends on it.
-Every service here shares the same 10 CPUs, and the baseline's `FINAL` reads run alongside
+and classifies in 25% less time. The write wait explains only part of the ingest gain: at 90 ms
+per 100-alert flush it costs each alert about 0.9 ms of the 14–17 ms an alert worker spends on
+it. Every service here shares the same 10 CPUs, and the baseline's `FINAL` reads run alongside
 ingest; a run with #3 alone would separate the two effects. At 80/16/24 the laptop is
 overloaded: the baseline's writes take 0.7 s per flush and its reads 3 s at the median, and it
 ingested only part of the night in 900 s, while the patched branch finished the night in 177 s.
@@ -151,12 +153,13 @@ time, which points at the six consumers under load; #2–#4 do not change the co
 cutout writes.
 
 On your server the ratios differ. From your own numbers, #3 should raise the 10/4/10 run from
-918 to about 1,050–1,100 alerts/s: each alert takes about 10.9 ms of worker time, 1.9 ms of it the write wait, and a
-plain insert costs 0.1–0.4 ms per alert. A single consumer tops out near your 1,076 alerts/s.
-At 80/16/24 the write is 2–3 ms of about 63 ms per alert, and the Mongo crossmatch reads,
-which grew from 5–8 ms to 16–30 ms per catalog, look like the next limit. #4 matters most at
-production size: on the 500k-object tables, 8 readers with #1065's queries manage 0.42
-batches/s, about 315 alerts/s of light curves, a third of the 918 alerts/s in your run.
+918 to about 1,050–1,100 alerts/s: each alert takes about 10.9 ms of worker time, 1.9 ms of it
+the write wait, and a plain insert costs 0.1–0.4 ms per alert. A single consumer tops out near
+your 1,076 alerts/s. At 80/16/24 the write is 2–3 ms of about 63 ms per alert, and the Mongo
+crossmatch reads, which grew from 5–8 ms to 16–30 ms per catalog, look like the next limit. #4
+matters most at production size: on the 500k-object tables, 8 readers with #1065's queries
+manage 0.42 batches/s, about 315 alerts/s of light curves, a third of the 918 alerts/s in your
+run.
 
 ## Chunked prototype
 
