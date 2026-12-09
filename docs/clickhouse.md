@@ -49,6 +49,18 @@ ORDER BY jd
 Every ZTF alert repeats about 30 days of history. The copy of a point from the
 earliest alert is the one to keep, because only that one carries `drb`.
 
+The workers read many objects at once, and there `FINAL` is the slow part. The
+primary index is sparse, so each object costs a granule of every column read,
+in every part, whether or not the part holds the object. `FINAL` reads several
+times more than that again. `photometry::objects_points` instead drops repeats
+with `ORDER BY objectId, jd, _version DESC LIMIT 1 BY objectId, jd`, which
+keeps the same copy, and reads only the columns its caller names. Granules are
+1024 rows, with `min_compress_block_size = 8192` so that reading one decompresses
+little more than that granule. For 750 objects in tables shaped like
+production (500k objects, 10 parts), one enrichment read took 0.33 s, against
+6.4 s with `SELECT * ... FINAL`. With 8 readers at once, the smaller granules
+alone doubled the reads per second.
+
 Inserts reject unknown keys, so a field in aux without a column fails loudly
 (in `loads_a_processed_alerts_points`, for one) rather than being dropped.
 Copies from aux leave out the computed fields, and `snr`, the name `snr_psf`

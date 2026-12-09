@@ -1831,6 +1831,57 @@ mod tests {
         }
     }
 
+    /// A repeat of a point that merges have not collapsed reads back as the
+    /// first copy, as `FINAL` would give it.
+    #[tokio::test]
+    async fn test_objects_points_keep_the_first_copy() {
+        let mut worker = ztf_alert_worker().await;
+        let (candid, object_id, parsed_alert) = seed_ztf_alert(&mut worker).await;
+
+        let firsts: Vec<ZtfPrvCandidate> = parsed_alert
+            .prv_candidates
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.prv_candidate.magpsf.is_some())
+            .collect();
+        assert!(!firsts.is_empty());
+        let mut repeats = firsts.clone();
+        for p in repeats.iter_mut() {
+            p.prv_candidate.magpsf = p.prv_candidate.magpsf.map(|m| m + 1.0);
+        }
+        worker
+            .insert_photometry(&object_id, &repeats, &[], &[])
+            .await
+            .unwrap();
+
+        let read: HashMap<String, Vec<serde_json::Map<String, serde_json::Value>>> =
+            photometry::objects_points(
+                &worker.photometry,
+                &ZTF_PRV_CANDIDATES,
+                &[object_id.as_str()],
+                None,
+                Some(&["jd", "magpsf"]),
+            )
+            .await
+            .unwrap();
+        let read = &read[&object_id];
+        for first in &firsts {
+            let copies: Vec<_> = read
+                .iter()
+                .filter(|r| r["jd"].as_f64() == Some(first.prv_candidate.jd))
+                .collect();
+            assert_eq!(copies.len(), 1, "jd {}", first.prv_candidate.jd);
+            assert_eq!(
+                copies[0]["magpsf"].as_f64().map(|m| m as f32),
+                first.prv_candidate.magpsf
+            );
+        }
+
+        drop_alert_from_collections(candid, &Survey::Ztf)
+            .await
+            .unwrap();
+    }
+
     /// Each stored field reads back as the alert has it, f32s to the bit.
     #[tokio::test]
     async fn test_stored_fields_read_back_exactly() {
