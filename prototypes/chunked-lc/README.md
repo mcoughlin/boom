@@ -269,6 +269,25 @@ half of a ClickHouse batch's and a quarter of an aux batch's. With 8 writers eac
 100-alert batch spans fewer objects, so batch times compare across stores at the same writer
 count only.
 
+### Decoding
+
+`bench_decode.py` times decoding on one core, best of three passes, for every sample object as
+one open chunk and for 678 closed chunks of 4096 points from the Argus benchmark below:
+
+| chunk | points | compressed / raw | zstd | every column | enrichment columns | per point |
+|---|---|---|---|---|---|---|
+| ZTF sample object, open | 119 | 2.7 / 21.9 KB | 9 µs | 133 µs | 86 µs | 1.1 µs |
+| Argus, closed | 4,096 | 56.4 / 184.4 KB | 83 µs | 297 µs | | 72 ns |
+
+zstd is a C library, which a Rust decoder would call as well, so the rest is the Python and
+numpy work on columns: 124 µs for a ZTF object and 214 µs for an Argus chunk. Per point a ZTF
+object costs 15 times an Argus chunk, since its 119 points are split over three series and most
+of its time goes to the fixed cost of each numpy call. On Argus's long columns numpy transforms
+0.86 GB/s; at that speed a ZTF object would decode in about 35 µs, and a 750-object read in
+26 ms against 100 ms now, and a Rust loop doing the transforms in one pass should beat it. At
+Python's speed decoding adds 0.13 ms to an alert, about 1% of the 10.9 ms each alert takes on
+your server, and the ZTF read benchmarks above include it.
+
 ### Costs
 
 - Every write rewrites the object's open chunk; for ZTF that is a few KB. For Argus it is tens
@@ -396,6 +415,7 @@ workers, and smaller open chunks would shorten each rewrite.
 | `bench_ztf.py` | ZTF reads and writes against chunks, aux documents and ClickHouse |
 | `argus_data.py`, `bench_argus.py` | synthetic Argus light curves and their benchmark, including the night replay through the buffer |
 | `check_buffer.py` | lossless check of the append buffer through resends and compactions |
+| `bench_decode.py` | decoding time per chunk, zstd and column transforms separately |
 | `summarize.py` | markdown tables from the benchmarks' JSON lines |
 | `throughput/run_one.sh`, `run_all.sh`, `no-build.yaml` | the `tests/throughput` runs above: one run with its ClickHouse query-log summary, and baseline and patched runs alternated |
 
@@ -419,6 +439,7 @@ uv run python bench_ztf.py write chunks chunks_w 1 20000
 uv run python bench_argus.py gen 50 3                # 50 objects, 3 months
 uv run python bench_argus.py load chunks argus_chunks 4096
 uv run python bench_argus.py read chunks argus_chunks
+uv run python bench_decode.py 10 4096               # ZTF objects; closed chunks of 10 Argus objects
 uv run python check_buffer.py 3 9                    # 3 objects, 9 nights
 uv run python bench_argus.py night argus_chunks 1 30 5   # 1 s cadence, 30 minutes, compact every 5
 uv run python summarize.py results.jsonl            # the benchmarks' JSON lines, saved from stdout
@@ -436,7 +457,8 @@ DATA_DIR=/path/to/throughput-data throughput/run_all.sh /path/to/baseline/worktr
 ## Still to do
 
 - Measure reads from disk, for ClickHouse and for chunks, with data larger than memory.
-- Write the codec in Rust; at Python's speed, decoding is most of a chunk read.
+- Write the codec in Rust; at Python's speed, decoding is most of a chunk read, and at numpy's
+  speed per byte a ZTF object would decode in about a quarter of its time today.
 - For Argus: compaction spread over many workers at Argus's object counts, the per-night
   summary series, and `jd` stored as differences of differences, which is nearly free at a
   fixed cadence.
