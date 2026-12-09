@@ -297,7 +297,9 @@ your server, and the ZTF read benchmarks above include it.
 - The API, Babamul and boompy need the decoder, and the zstd dictionary needs a version number
   and permanent storage.
 - A query across objects, such as every point last night brighter than 18 mag, reads every
-  chunk. ClickHouse can keep a copy of the light curves for those, outside the hot path.
+  chunk. ClickHouse can keep a copy of the light curves for those, outside the hot path, and
+  compute metrics for filters from it, as in
+  [Metrics for filters from ClickHouse](#metrics-for-filters-from-clickhouse).
 
 ### Argus
 
@@ -405,6 +407,39 @@ brings 600, 60–85% of it in MongoDB reading and rewriting open chunks. One pro
 about 400 objects a second at these rates, so at Argus's object counts compaction needs many
 workers, and smaller open chunks would shorten each rewrite.
 
+## Metrics for filters from ClickHouse
+
+Filters use three kinds of light-curve metrics, which differ in whether they need the alert
+being filtered and whether they span one object or many:
+
+1. **Per-object metrics that include the current alert.** Rise and fade rates, the peak, days
+   since peak, detection counts and the last non-detection before discovery need the point the
+   alert brings. Enrichment computes them in Rust from the light curve it reads for the alert
+   and stores them with the alert, where filters match on fields such as
+   `properties.photstats.r.fading.rate`.
+2. **Slow-changing metrics of one object.** An object's quiescent level and scatter over years,
+   its period, its past outbursts and how often it alerted last year tolerate minutes to hours
+   of delay. The Argus compaction job already decodes each object's open chunk and can compute
+   its per-night summary there; ClickHouse can compute the rest.
+3. **Metrics across objects.** Alert counts per exposure and CCD quadrant, with the fraction of
+   objects that changed together, flag bad subtractions; the typical scatter at a given
+   magnitude in a field gives a baseline against which a filter can score an object's
+   variability; alert rates per field, per night and around a position give context. Each of
+   these reads many objects' rows at once, which suits ClickHouse's column layout.
+
+ClickHouse computes the second and third kinds from its copy of the light curves, on a schedule
+or with materialized views, and writes the results into small MongoDB collections keyed by
+objectId, exposure (`pid`) or field. Filter pipelines join them with `$lookup`, as they join aux
+today; #1065's `src/filter/ztf_lightcurves.rs` already stages light curves into a collection
+that pipelines join the same way. ClickHouse stays off the alert path: while it lags or stops,
+alerts keep flowing and the metrics age. Each metrics document records the last jd it covers,
+`through_jd`, so a filter can require recent metrics and its result can be traced to the
+metrics it saw.
+
+Per-exposure metrics are complete once the last of the exposure's alerts arrives, while filters
+run on each alert as it arrives, so these metrics apply to later exposures, or to the current
+one in a second filter pass.
+
 ## Files
 
 | file | contents |
@@ -462,5 +497,7 @@ DATA_DIR=/path/to/throughput-data throughput/run_all.sh /path/to/baseline/worktr
 - For Argus: compaction spread over many workers at Argus's object counts, the per-night
   summary series, and `jd` stored as differences of differences, which is nearly free at a
   fixed cadence.
+- A first cross-object metric for filters, such as alert counts per exposure and CCD quadrant,
+  computed in ClickHouse and joined by a filter from MongoDB.
 - A throughput run with #3 alone, to separate the write and read effects, and a look at the
   repeated deliveries at 80/16/24.
